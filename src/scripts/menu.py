@@ -1,4 +1,6 @@
 import datetime
+import re
+from urllib.parse import urljoin
 
 from bs4 import BeautifulSoup, Tag
 from requests import Response
@@ -32,6 +34,10 @@ class HashableDict:
 
 
 WEEKLY_TABLE_CLASS = "weekly-table"
+IMAGE_URL_MAX_LENGTH = 500
+
+# (meal label, dish name, side dishes), normalized by _image_key.
+ImageKey = tuple[str, str, str]
 
 
 def _header_date(header: Tag, reference: datetime.date) -> datetime.date | None:
@@ -60,11 +66,48 @@ def _find_day_column(table: Tag, target: datetime.date) -> int | None:
     return None
 
 
+def _image_key(time_type: str, name_el: Tag, desc_el: Tag | None) -> ImageKey:
+    """Identify a dish in both views, which differ in spacing and punctuation."""
+    def normalize(text: str) -> str:
+        return re.sub(r"\W", "", text)
+
+    return (
+        normalize(time_type),
+        normalize(name_el.get_text()),
+        normalize(desc_el.get_text()) if desc_el is not None else "",
+    )
+
+
+def _parse_image_urls(soup: BeautifulSoup, page_url: str) -> dict[ImageKey, str]:
+    """Collect dish photos from the daily cards; the weekly table does not have them."""
+    image_urls: dict[ImageKey, str] = {}
+    for group in soup.find_all("div", class_="menu-group"):
+        title_el = group.find("div", class_="menu-group__title")
+        if title_el is None:
+            continue
+        for card in group.find_all("div", class_="menu-card-v"):
+            name_el = card.find("div", class_="menu-card-v__name")
+            # Dishes without a photo show a logo that lacks this class.
+            image_el = card.find("img", class_="menu-card-v__img")
+            if name_el is None or image_el is None:
+                continue
+            source = str(image_el.get("src") or "").strip()
+            if not source:
+                continue
+            image_url = urljoin(page_url, source)
+            if not image_url.startswith(("https://", "http://")) or len(image_url) > IMAGE_URL_MAX_LENGTH:
+                continue
+            desc_el = card.find("div", class_="menu-card-v__desc")
+            image_urls.setdefault(_image_key(title_el.get_text(), name_el, desc_el), image_url)
+    return image_urls
+
+
 def _parse_weekly_item(
         item: Tag,
         restaurant_id: int,
         day: datetime.datetime,
         time_type: str,
+        image_urls: dict[ImageKey, str],
 ) -> HashableDict | None:
     name_el = item.find("div", class_="weekly-item-name")
     if name_el is None:
@@ -89,6 +132,7 @@ def _parse_weekly_item(
         time_type=time_type,
         menu_food=menu_food,
         menu_price=price_text,
+        image_url=image_urls.get(_image_key(time_type, name_el, desc_el)),
     ))
 
 
@@ -103,6 +147,7 @@ async def get_menu_data(
     table = soup.find("table", class_=WEEKLY_TABLE_CLASS)
     column = _find_day_column(table, day.date()) if isinstance(table, Tag) else None
     if isinstance(table, Tag) and column is not None:
+        image_urls = _parse_image_urls(soup, response.url)
         # The page shows a whole week; only the column for the requested day is stored.
         for row in table.find_all("tr"):
             label_el = row.find("th", class_="td-meal-label")
@@ -115,7 +160,7 @@ async def get_menu_data(
             if column >= len(cells):
                 continue
             for item in cells[column].find_all("div", class_="weekly-text-item"):
-                menu_entry = _parse_weekly_item(item, restaurant_id, day, time_type)
+                menu_entry = _parse_weekly_item(item, restaurant_id, day, time_type, image_urls)
                 if menu_entry is not None and menu_entry not in menu_items:
                     menu_items.append(menu_entry)
     if menu_items:

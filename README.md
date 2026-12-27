@@ -7,7 +7,7 @@ A recurring job that scrapes Hanyang University's dining portal for daily menus 
 On each run the job:
 
 1. Scrapes the university dining portal using aiohttp and BeautifulSoup4.
-2. Parses menu items for each restaurant and meal type.
+2. Parses menu items for each restaurant and meal type, with the URL of the dish photo when the portal has one (`menu.image_url`).
 3. Upserts records into the `menu` and `restaurant` tables.
 
 ## Architecture
