@@ -106,9 +106,34 @@ YEAR_END_HTML = _weekly_html(
 )
 
 
+PAGE_URL = "https://life.hanyang.ac.kr/theme/pages/facilities/detail.php?id=2&date=2026-09-14"
+
+
 class FakeResponse:
     def __init__(self, html: str):
         self.text = html
+        self.url = PAGE_URL
+
+
+def _card(name: str, src: str | None, desc: str = "") -> str:
+    image = (
+        f'<img src="{src}" class="menu-card-v__img">' if src is not None else
+        '<div class="menu-card-v__fallback"><img src="/theme/assets/img/HYU_logo_singlecolor.svg"></div>'
+    )
+    return (
+        f'<div class="menu-card-v"><div class="menu-card-v__img-wrap">{image}</div>'
+        f'<div class="menu-card-v__body"><div class="menu-card-v__name">{name}</div>'
+        f'<div class="menu-card-v__desc">{desc}</div></div></div>'
+    )
+
+
+def _daily_html(meals: dict[str, str]) -> str:
+    """Build the daily card view. `meals` maps a meal label to its cards."""
+    return "".join(
+        f'<div class="menu-group"><div class="menu-group__title"><span>{label}</span></div>'
+        f'<div class="menu-grid-2col">{cards}</div></div>'
+        for label, cards in meals.items()
+    )
 
 
 def _make_session():
@@ -367,6 +392,60 @@ class TestGetMenuData:
         count_after = len(_get_all_menus(db_session))
 
         assert count_before == count_after
+        db_session.close()
+
+
+class TestMenuImages:
+    @staticmethod
+    def _images(html):
+        db_session = _make_session()
+        asyncio.run(get_menu_data(db_session, 11, FakeResponse(html), datetime(2026, 9, 14)))
+        images = {(m.time_type, m.menu_food): m.image_url for m in _get_all_menus(db_session)}
+        db_session.close()
+        return images
+
+    def test_stores_absolute_url_despite_name_punctuation(self):
+        html = _weekly_html({"중식": _same_every_day(_item("마라탕 (Mala Tang)", desc="쌀밥/김치"))})
+        html += _daily_html({"중식": _card("마라탕 Mala Tang ", "/uploads/facilities/a.jpg", "쌀밥/김치")})
+        assert self._images(html) == {
+            ("중식", "마라탕 (Mala Tang), 쌀밥, 김치"): "https://life.hanyang.ac.kr/uploads/facilities/a.jpg",
+        }
+
+    def test_missing_photo_or_card_is_null(self):
+        html = _weekly_html({"중식": _same_every_day(_item("비빔밥") + _item("돈까스"))})
+        html += _daily_html({"중식": _card("비빔밥", None)})
+        assert self._images(html) == {("중식", "비빔밥"): None, ("중식", "돈까스"): None}
+
+    def test_same_name_is_told_apart_by_side_dishes_and_meal(self):
+        html = _weekly_html({
+            "중식": _same_every_day(_item("잔치국수", desc="단무지") + _item("잔치국수", desc="강정/단무지")),
+            "석식": _same_every_day(_item("잔치국수", desc="단무지")),
+        })
+        html += _daily_html({
+            "중식": _card("잔치국수", "/a.jpg", "단무지") + _card("잔치국수", "/b.jpg", "강정/단무지"),
+            "석식": _card("잔치국수", "/c.jpg", "단무지"),
+        })
+        base = "https://life.hanyang.ac.kr"
+        assert self._images(html) == {
+            ("중식", "잔치국수, 단무지"): f"{base}/a.jpg",
+            ("중식", "잔치국수, 강정, 단무지"): f"{base}/b.jpg",
+            ("석식", "잔치국수, 단무지"): f"{base}/c.jpg",
+        }
+
+    def test_unusable_sources_are_null(self):
+        for src in ["", "data:image/png;base64,AAAA", "/" + "a" * 500]:
+            html = _weekly_html({"중식": _same_every_day(_item("비빔밥"))})
+            html += _daily_html({"중식": _card("비빔밥", src)})
+            assert self._images(html) == {("중식", "비빔밥"): None}
+
+    def test_photo_added_later_is_picked_up(self):
+        db_session = _make_session()
+        weekly = _weekly_html({"중식": _same_every_day(_item("비빔밥"))})
+        for src in [None, "/a.jpg"]:
+            html = weekly + _daily_html({"중식": _card("비빔밥", src)})
+            asyncio.run(get_menu_data(db_session, 11, FakeResponse(html), datetime(2026, 9, 14)))
+        menus = _get_all_menus(db_session)
+        assert [m.image_url for m in menus] == ["https://life.hanyang.ac.kr/a.jpg"]
         db_session.close()
 
 

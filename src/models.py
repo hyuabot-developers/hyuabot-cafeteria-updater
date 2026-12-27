@@ -35,3 +35,4 @@ class Menu(BaseModel):
     time_type: Mapped[str] = mapped_column(String(10), nullable=False)
     menu_food: Mapped[str] = mapped_column(String(400), nullable=False)
     menu_price: Mapped[str] = mapped_column(String(30), nullable=False)
+    image_url: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
